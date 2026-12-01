@@ -227,6 +227,23 @@ Art direction for still images: editorial and product photography, posters, UI m
 
 The two skills chain: `image` builds the character sheets and keyframes, `video` turns them into motion with a proper motion brief instead of a re-described scene.
 
+## Run it as a canvas — `canvas/`
+
+[`canvas/`](canvas/) is a working node-graph studio built on these skills and the
+[A2E.AI](https://video.a2e.ai/dev) API. Wire a Scene formula into a Storyboard into a Prompt
+lab into a Kling node; the dramaturgy gates from `video/references/dramaturgy.md` run live and
+**block a run** that has no body, no environment, no sound, a banned word or no final image.
+Twenty model nodes cover stills, video, voice, Avatars and face tools; a 29-entry catalog
+reaches the rest.
+
+```bash
+node canvas/server.js        # → http://localhost:8787
+```
+
+Simulates every graph locally with no token and no credits; flip **Live A2E** and the same
+graph executes against A2E through a local token-holding proxy. Exports a `.json` workflow, a
+runnable curl chain, or a production brief. See [`canvas/README.md`](canvas/README.md).
+
 ## Works with creative-director
 
 These skills shoot the film. The idea and the script come from their sibling skill — **[creative-director](https://github.com/smixs/creative-director-skill)**: an AI creative director that develops ideas and scripts for commercials (and far beyond advertising) with world-class ideation methodologies, recursive scoring and a library of 571 legendary campaigns.

@@ -1,0 +1,265 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>a2e canvas — customizable AI film workflow</title>
+    <meta
+      name="description"
+      content="A node-graph workflow canvas for A2E.AI, carrying the visual-skills dramaturgy gates."
+    />
+    <link rel="stylesheet" href="./styles.css" />
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230d0f12'/%3E%3Cpath d='M9 23V9h4l6 9V9h4v14h-4l-6-9v9H9z' fill='%23f5b942'/%3E%3C/svg%3E"
+    />
+  </head>
+  <body>
+    <div class="app" id="app">
+      <header class="topbar">
+        <div class="brand">
+          <div class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="18" height="18">
+              <path d="M4 20V4h4l5 8V4h4v16h-4l-5-8v8H4z" fill="currentColor" />
+            </svg>
+          </div>
+          <div class="brand-text">
+            <strong>a2e canvas</strong>
+            <span>workflow studio · visual-skills</span>
+          </div>
+        </div>
+
+        <div class="topbar-mid">
+          <div class="field-inline">
+            <label for="project-name">Project</label>
+            <input id="project-name" type="text" value="Guilt · 30s" spellcheck="false" />
+          </div>
+          <label class="switch" title="Simulation renders local slates and never calls A2E">
+            <input type="checkbox" id="mode-live" />
+            <span class="switch-track"><span class="switch-knob"></span></span>
+            <span class="switch-label">Live A2E</span>
+          </label>
+        </div>
+
+        <div class="topbar-actions">
+          <button class="btn ghost" id="btn-templates" title="Load a workflow template">
+            Templates
+          </button>
+          <button class="btn ghost" id="btn-import" title="Import a .a2ecanvas.json file">Import</button>
+          <button class="btn ghost" id="btn-export" title="Export the workflow as JSON">Export</button>
+          <button class="btn ghost" id="btn-plan" title="Export the compiled API plan">API plan</button>
+          <button class="btn primary" id="btn-run" title="Run the graph (Ctrl/Cmd+Enter)">
+            <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
+              <path d="M8 5l11 7-11 7V5z" fill="currentColor" />
+            </svg>
+            Run all
+          </button>
+        </div>
+      </header>
+
+      <main class="workspace">
+        <aside class="panel left" id="library" aria-label="Node library">
+          <div class="panel-head">
+            <h2>Nodes</h2>
+            <button class="icon-btn" id="btn-collapse-left" title="Collapse panel">‹</button>
+          </div>
+          <div class="search-wrap">
+            <input id="node-search" type="search" placeholder="Search nodes, models, APIs…" spellcheck="false" />
+            <kbd>⌘K</kbd>
+          </div>
+          <div class="library-scroll" id="library-list"></div>
+          <div class="library-foot">
+            <button class="link-btn" id="btn-catalog">A2E endpoint catalog →</button>
+            <p class="fineprint">
+              Craft nodes carry the dramaturgy gates from
+              <code>video/references/dramaturgy.md</code>.
+            </p>
+          </div>
+        </aside>
+
+        <section class="stage" id="stage" aria-label="Workflow canvas">
+          <div class="canvas-viewport" id="viewport" tabindex="0" aria-label="Scrollable canvas">
+            <div class="canvas-world" id="world">
+              <svg class="wires" id="wires" aria-hidden="true">
+                <defs></defs>
+              </svg>
+              <div class="nodes-layer" id="nodes"></div>
+              <div class="marquee" id="marquee" hidden></div>
+            </div>
+          </div>
+
+          <div class="stage-hint" id="stage-hint">
+            <strong>Start here</strong>
+            <span>Drag a node from the library, or press <kbd>⌘K</kbd> and type a model name.</span>
+            <span>Pan: space-drag or right-drag · Zoom: wheel · Connect: drag from a port.</span>
+          </div>
+
+          <div class="stage-toolbar">
+            <div class="tool-group">
+              <button class="icon-btn" id="btn-zoom-out" title="Zoom out">−</button>
+              <button class="zoom-level" id="zoom-level" title="Reset zoom to 100%">100%</button>
+              <button class="icon-btn" id="btn-zoom-in" title="Zoom in">+</button>
+              <button class="icon-btn" id="btn-fit" title="Fit graph to view">⤢</button>
+            </div>
+            <div class="tool-group">
+              <button class="icon-btn" id="btn-snap" title="Snap to grid" aria-pressed="true">⌗</button>
+              <button class="icon-btn" id="btn-undo" title="Undo (Ctrl+Z)">↶</button>
+              <button class="icon-btn" id="btn-redo" title="Redo (Ctrl+Shift+Z)">↷</button>
+            </div>
+            <div class="tool-group run-status" id="run-status" data-state="idle">
+              <span class="dot"></span>
+              <span id="run-status-text">Idle</span>
+            </div>
+          </div>
+        </section>
+
+        <aside class="panel right" id="inspector" aria-label="Inspector">
+          <div class="panel-head">
+            <h2 id="inspector-title">Inspector</h2>
+            <button class="icon-btn" id="btn-collapse-right" title="Collapse panel">›</button>
+          </div>
+          <div class="inspector-scroll" id="inspector-body">
+            <div class="empty-state">
+              <div class="empty-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="28" height="28">
+                  <path
+                    d="M4 5h16v4H4V5zm0 6h10v4H4v-4zm0 6h16v2H4v-2z"
+                    fill="currentColor"
+                    opacity=".5"
+                  />
+                </svg>
+              </div>
+              <h3>Nothing selected</h3>
+              <p>
+                Select a node to edit its parameters, see the exact A2E request it compiles to, and
+                run it on its own.
+              </p>
+            </div>
+          </div>
+        </aside>
+      </main>
+
+      <footer class="bottombar">
+        <div class="stats" id="stats">
+          <span><b id="stat-nodes">0</b> nodes</span>
+          <span><b id="stat-edges">0</b> wires</span>
+          <span><b id="stat-gates">—</b> gates</span>
+          <span id="stat-mode" class="mode-chip">Simulation</span>
+        </div>
+        <div class="bottombar-mid">
+          <span id="save-state" class="save-state">Saved locally</span>
+        </div>
+        <div class="bottombar-right">
+          <button class="link-btn" id="btn-run-log">Run log <span id="log-count">0</span></button>
+          <button class="link-btn" id="btn-shortcuts">Shortcuts</button>
+          <a class="link-btn" href="./README.md" target="_blank" rel="noreferrer">Docs ↗</a>
+        </div>
+      </footer>
+    </div>
+
+    <!-- Token dialog -->
+    <dialog class="modal" id="dlg-token">
+      <form method="dialog">
+        <h2>A2E API token</h2>
+        <p>
+          Create a token in A2E under <em>Account → API Token</em>. It is kept in this browser's
+          local storage and sent only to your own <code>canvas/server.js</code> proxy, which adds
+          the <code>Authorization</code> header. Nothing is sent anywhere in simulation mode.
+        </p>
+        <input
+          id="token-input"
+          type="password"
+          placeholder="sk_… or your bearer token"
+          autocomplete="off"
+          spellcheck="false"
+        />
+        <div class="modal-actions">
+          <button class="btn ghost" value="cancel">Cancel</button>
+          <button class="btn primary" value="save" id="token-save">Save token</button>
+        </div>
+        <p class="fineprint" id="token-hint"></p>
+      </form>
+    </dialog>
+
+    <!-- Templates dialog -->
+    <dialog class="modal wide" id="dlg-templates">
+      <form method="dialog">
+        <h2>Workflow templates</h2>
+        <p class="muted">
+          Each template is a complete, editable graph. Loading one replaces the canvas — export
+          first if you want to keep your current graph.
+        </p>
+        <div class="template-grid" id="template-grid"></div>
+        <div class="modal-actions">
+          <button class="btn ghost" value="cancel">Close</button>
+        </div>
+      </form>
+    </dialog>
+
+    <!-- Catalog dialog -->
+    <dialog class="modal wide" id="dlg-catalog">
+      <form method="dialog">
+        <h2>A2E endpoint catalog</h2>
+        <p class="muted">
+          Every documented A2E tool, with the endpoint the canvas will call. Fully wired entries
+          insert a typed node; the rest insert a Raw request node prefilled with that path, so
+          nothing in the catalog is out of reach.
+        </p>
+        <div class="search-wrap wide">
+          <input id="catalog-search" type="search" placeholder="Filter catalog…" spellcheck="false" />
+        </div>
+        <div class="catalog-list" id="catalog-list"></div>
+        <div class="modal-actions">
+          <button class="btn ghost" value="cancel">Close</button>
+        </div>
+      </form>
+    </dialog>
+
+    <!-- Run log drawer -->
+    <dialog class="modal wide" id="dlg-log">
+      <form method="dialog">
+        <h2>Run log</h2>
+        <div class="log-list" id="log-list"></div>
+        <div class="modal-actions">
+          <button class="btn ghost" value="cancel">Close</button>
+          <button class="btn ghost" id="btn-clear-log" value="clear">Clear</button>
+        </div>
+      </form>
+    </dialog>
+
+    <!-- Shortcuts -->
+    <dialog class="modal" id="dlg-shortcuts">
+      <form method="dialog">
+        <h2>Shortcuts</h2>
+        <dl class="shortcuts">
+          <dt><kbd>⌘K</kbd></dt><dd>Quick-add nodes</dd>
+          <dt><kbd>⌘↵</kbd></dt><dd>Run all</dd>
+          <dt><kbd>⌘S</kbd></dt><dd>Download workflow JSON</dd>
+          <dt><kbd>Space</kbd> + drag</dt><dd>Pan canvas</dd>
+          <dt><kbd>Wheel</kbd></dt><dd>Zoom at cursor</dd>
+          <dt><kbd>⇧</kbd> + drag</dt><dd>Marquee select</dd>
+          <dt><kbd>⌘D</kbd></dt><dd>Duplicate selection</dd>
+          <dt><kbd>⌫</kbd></dt><dd>Delete selection</dd>
+          <dt><kbd>Esc</kbd></dt><dd>Cancel wire / clear selection</dd>
+          <dt><kbd>⌘Z</kbd> / <kbd>⇧⌘Z</kbd></dt><dd>Undo / redo</dd>
+        </dl>
+        <div class="modal-actions">
+          <button class="btn ghost" value="cancel">Close</button>
+        </div>
+      </form>
+    </dialog>
+
+    <!-- Command palette -->
+    <div class="palette" id="palette" hidden>
+      <div class="palette-box">
+        <input id="palette-input" type="text" placeholder="Type to add a node…" spellcheck="false" />
+        <div class="palette-list" id="palette-list"></div>
+        <div class="palette-foot"><kbd>↑</kbd><kbd>↓</kbd> move · <kbd>↵</kbd> add · <kbd>esc</kbd> close</div>
+      </div>
+    </div>
+
+    <div class="toasts" id="toasts" aria-live="polite"></div>
+
+    <script type="module" src="./js/app.js"></script>
+  </body>
+</html>

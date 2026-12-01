@@ -6,3 +6,6 @@
 *~
 implementation-notes.md
 .scratch/
+
+# canvas test harness deps
+node_modules/

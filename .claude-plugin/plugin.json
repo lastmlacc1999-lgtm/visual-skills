@@ -1,7 +1,13 @@
 {
   "name": "visual-skills",
   "version": "1.0.0",
-  "description": "AI film director skills: video and image prompting with dramaturgy-first methodology",
-  "author": { "name": "Serge Shima", "url": "https://github.com/smixs" },
-  "skills": ["./video", "./image"]
+  "description": "AI film director skills (video, image) plus a working a2e canvas workflow studio",
+  "author": {
+    "name": "Serge Shima",
+    "url": "https://github.com/smixs"
+  },
+  "skills": [
+    "./video",
+    "./image"
+  ]
 }
