@@ -1,294 +1,473 @@
 /**
- * inspector.js — the right panel. For a selected node it shows:
- *   1. the fields that define it
- *   2. the gate report, with the clause each gate enforces
- *   3. the exact A2E request it compiles to (method, path, body)
- *   4. whatever it last produced
+ * inspector.js — the right panel.
  *
- * Every gate is re-evaluated on each keystroke, debounced, so the panel is a
- * live checklist rather than a post-mortem.
+ * Three rules learned the hard way:
+ *
+ *  1. Never rebuild the DOM while the user is typing. Fields are created once
+ *     per node and patched in place; the gate/request/result panels update
+ *     independently, debounced. No focus loss, no scroll jump, no flicker.
+ *  2. Everything is collapsible and remembers its state. A panel you can fold
+ *     is a panel that cannot irritate you.
+ *  3. The panel answers three questions in order: what is this, is it legal,
+ *     what will it send. Details are one click away, not in your face.
  */
 
-import { esc, truncate, copy, gateScore, nowTime, words } from './lib.js';
+import { esc, truncate, copy, gateScore } from './lib.js';
 import { nodeDef } from './registry.js';
 
-const OPTION_WARN = 40;
+const SECTIONS_KEY = 'a2e-canvas/inspector/sections';
 
 export class Inspector {
-  constructor({ graph, root, titleEl, onRun, onToast }) {
+  constructor({ graph, root, titleEl, onRun, onToast, onFocus }) {
     this.graph = graph;
     this.root = root;
     this.titleEl = titleEl;
     this.onRun = onRun || (() => {});
     this.onToast = onToast || (() => {});
+    this.onFocus = onFocus || (() => {});
     this.currentId = null;
+    this.builtFor = null; // node id whose field DOM is live
     this.timer = null;
+    this.open = this.loadOpenState();
+
+    // Delegated handlers, bound once. Nothing is re-bound on re-render.
+    this.root.addEventListener('input', (e) => this.onInput(e));
+    this.root.addEventListener('change', (e) => this.onChange(e));
+    this.root.addEventListener('click', (e) => this.onClick(e));
   }
+
+  /* ── section folding ────────────────────────────────────────────────── */
+
+  loadOpenState() {
+    try {
+      return JSON.parse(localStorage.getItem(SECTIONS_KEY) || '{}');
+    } catch {
+      return {};
+    }
+  }
+
+  isOpen(key, fallback = true) {
+    return this.open[key] === undefined ? fallback : Boolean(this.open[key]);
+  }
+
+  toggleSection(key) {
+    this.open[key] = !this.isOpen(key);
+    try {
+      localStorage.setItem(SECTIONS_KEY, JSON.stringify(this.open));
+    } catch {
+      /* ignore */
+    }
+  }
+
+  /* ── selection ──────────────────────────────────────────────────────── */
 
   select(id) {
     this.currentId = id;
     this.render();
   }
 
+  /** Called on graph changes; never disturbs a field the user is editing. */
   scheduleRender() {
     clearTimeout(this.timer);
-    this.timer = setTimeout(() => this.render(), 120);
+    this.timer = setTimeout(() => this.render({ soft: true }), 140);
   }
 
   gatesFor(node) {
     const def = nodeDef(node.type);
     if (!def?.gates) return [];
     try {
-      return def.gates({ v: node.v, inp: this.graph.inputsFor(node.id), mode: this.graph.doc.meta.mode, node, graph: this.graph }) || [];
+      return (
+        def.gates({
+          v: node.v,
+          inp: this.graph.inputsFor(node.id),
+          mode: this.graph.doc.meta.mode,
+          node,
+          graph: this.graph,
+        }) || []
+      );
     } catch (err) {
-      return [{ id: 'err', label: `Gate error: ${err.message}`, pass: false }];
+      return [{ id: 'err', label: `Gate error: ${err.message}`, pass: false, skipped: false }];
     }
   }
 
-  render() {
+  /* ── render ─────────────────────────────────────────────────────────── */
+
+  render({ soft = false } = {}) {
     if (this.graph.selection.size > 1) {
+      this.builtFor = null;
       this.titleEl.textContent = `${this.graph.selection.size} selected`;
-      this.root.innerHTML = `<div class="empty-state"><h3>${this.graph.selection.size} nodes</h3><p>Drag to move, ⌘D to duplicate, ⌫ to delete. Select one node to edit its parameters.</p></div>`;
+      this.root.innerHTML = `<div class="empty-state"><h3>${this.graph.selection.size} nodes selected</h3>
+        <p>Drag to move · <kbd>⌘D</kbd> duplicate · <kbd>⌫</kbd> delete</p>
+        <p class="fineprint">Select a single node to edit it.</p></div>`;
       return;
     }
+
     const node = this.graph.node(this.currentId) || this.graph.node([...this.graph.selection][0]);
     if (!node) {
+      this.builtFor = null;
       this.titleEl.textContent = 'Inspector';
-      this.root.innerHTML = `<div class="empty-state"><div class="empty-icon">◫</div><h3>Nothing selected</h3><p>Select a node to edit its parameters, read the gate report, and see the exact A2E request it compiles to.</p></div>`;
+      this.root.innerHTML = `<div class="empty-state">
+        <h3>Nothing selected</h3>
+        <p>Click a node to edit it. Drag from a port to wire nodes together.</p>
+        <p class="fineprint">The canvas runs without this panel — collapse it with the › button.</p>
+      </div>`;
       return;
     }
+
     this.currentId = node.id;
     const def = nodeDef(node.type);
     this.titleEl.textContent = def.short;
 
+    // Same node + soft refresh → patch only the volatile panels.
+    const sameNode = this.builtFor === node.id && this.root.querySelector('.insp-head');
+    if (sameNode) {
+      this.patchGates(node);
+      this.patchRequest(node);
+      this.patchResult(node);
+      this.patchStatus(node);
+      return;
+    }
+
+    this.builtFor = node.id;
+    this.root.innerHTML = this.shell(node, def);
+    this.fillFields(node, def);
+    this.patchGates(node);
+    this.patchRequest(node);
+    this.patchResult(node);
+    this.patchStatus(node);
+  }
+
+  shell(node, def) {
     const gates = this.gatesFor(node);
     const score = gateScore(gates);
-    const compiled = this.compiledFor(node, def);
+    const failing = gates.filter((g) => !g.skipped && !g.pass).length;
 
-    this.root.innerHTML = `
+    return `
       <div class="insp-head">
         <div class="node-icon cat-${def.cat}">${esc(def.badge)}</div>
-        <div style="min-width:0">
-          <h3>${esc(node.v.name || def.title)}</h3>
-          <p>${esc(node.type)}</p>
+        <div class="insp-head-text">
+          <input class="insp-name" id="insp-name" value="${esc(node.v.name || def.title)}"
+                 spellcheck="false" aria-label="Node name" />
+          <p>${esc(node.type)}${node.result?.sim ? ' · simulated' : ''}</p>
         </div>
       </div>
-      <p class="fineprint" style="margin-bottom:12px">${esc(def.about || '')}</p>
-      ${def.cite ? `<p class="fineprint" style="margin-top:-6px">${esc(def.cite)}</p>` : ''}
 
-      ${(def.fields || []).length ? `<div class="insp-section">Parameters</div><div id="fields"></div>` : ''}
+      <div class="insp-pills" id="insp-status"></div>
+
+      <details class="sec" data-sec="about">
+        <summary>About this node</summary>
+        <div class="sec-body">
+          <p class="fineprint">${esc(def.about || '')}</p>
+          ${def.cite ? `<p class="fineprint mono">${esc(def.cite)}</p>` : ''}
+        </div>
+      </details>
 
       ${
-        gates.length
-          ? `<div class="insp-section">Gates ${score.total ? `· ${score.pass}/${score.total}` : ''}</div>
-             <div id="gates"></div>`
+        (def.fields || []).length
+          ? `<details class="sec" data-sec="params" ${this.isOpen('params') ? 'open' : ''}>
+               <summary>Parameters <span class="sec-count">${def.fields.length}</span></summary>
+               <div class="sec-body" id="fields"></div>
+             </details>`
           : ''
       }
 
+      <details class="sec" data-sec="gates" ${this.isOpen('gates') ? 'open' : ''}>
+        <summary>
+          Gates
+          <span class="sec-badge ${failing ? 'bad' : 'ok'}" id="gate-badge">${
+            score.total ? `${score.pass}/${score.total}` : 'none'
+          }</span>
+        </summary>
+        <div class="sec-body" id="gates"></div>
+      </details>
+
       ${
-        compiled
-          ? `<div class="insp-section">Compiles to</div>
-             <div class="code-block"><button class="copy-btn copy" data-copy="compiled">copy</button>${esc(compiled.text)}</div>`
+        def.buildRequest
+          ? `<details class="sec" data-sec="request" ${this.isOpen('request', false) ? 'open' : ''}>
+               <summary>A2E request</summary>
+               <div class="sec-body" id="request"></div>
+             </details>`
           : ''
       }
 
-      ${def.buildRequest ? `<div class="insp-section">A2E request</div><div id="request"></div>` : ''}
-
-      ${node.result ? `<div class="insp-section">Result</div><div id="result"></div>` : ''}
-      ${node.error ? `<div class="insp-section">Error</div><div class="code-block" style="color:#ffb3bf">${esc(node.error)}</div>` : ''}
+      <details class="sec" data-sec="result" ${
+        node.result || this.isOpen('result', false) ? 'open' : ''
+      }>
+        <summary>Result</summary>
+        <div class="sec-body" id="result"></div>
+      </details>
 
       <div class="insp-actions">
-        <button class="btn ghost" id="insp-run">▶ ${def.buildRequest ? 'Run node' : 'Compile'}</button>
-        <button class="btn ghost" id="insp-focus">Center</button>
-        <button class="btn danger" id="insp-delete">Delete</button>
+        <button class="btn primary" data-act="run">▶ ${def.buildRequest ? 'Run node' : 'Compile'}</button>
+        <button class="btn ghost" data-act="focus">Center</button>
+        <button class="btn ghost icon-only" data-act="menu" title="More">⋯</button>
       </div>`;
-
-    this.renderFields(node, def);
-    this.renderGates(gates, score);
-    this.renderRequest(node, def);
-    this.renderResult(node);
-
-    this.root.querySelector('#insp-run')?.addEventListener('click', () => this.onRun(node.id));
-    this.root.querySelector('#insp-focus')?.addEventListener('click', () => this.onFocus?.(node.id));
-    this.root.querySelector('#insp-delete')?.addEventListener('click', () => {
-      this.graph.removeNodes([node.id]);
-      this.currentId = null;
-      this.render();
-    });
-    this.root.querySelectorAll('[data-copy]').forEach((b) =>
-      b.addEventListener('click', () => {
-        const text = b.dataset.copy === 'compiled' ? compiled?.text || '' : b.dataset.text || '';
-        copy(text).then(() => this.onToast('Copied to clipboard'));
-      })
-    );
   }
 
-  compiledFor(node, def) {
-    if (!def.compile) return null;
-    try {
-      const out = def.compile({ v: node.v, inp: this.graph.inputsFor(node.id), graph: this.graph });
-      const text =
-        typeof out?.text === 'string' && out.text.trim()
-          ? out.text
-          : typeof out?.value === 'string'
-          ? out.value
-          : JSON.stringify(out?.value ?? out, null, 2);
-      return { text };
-    } catch (err) {
-      return { text: `compile error: ${err.message}` };
-    }
-  }
+  /* ── fields: built once per node ────────────────────────────────────── */
 
-  /* ── fields ─────────────────────────────────────────────────────────── */
-
-  renderFields(node, def) {
+  fillFields(node, def) {
     const host = this.root.querySelector('#fields');
     if (!host) return;
+    const frag = document.createDocumentFragment();
+
     for (const fld of def.fields || []) {
+      const value = node.v[fld.id] ?? '';
       const wrap = document.createElement('div');
       wrap.className = 'ctrl';
-      const value = node.v[fld.id] ?? '';
-      const id = `fld_${fld.id}`;
+      wrap.dataset.field = fld.id;
+      const id = `f_${node.id}_${fld.id}`;
+      const hint = fld.hint ? `<span class="hint">${esc(fld.hint)}</span>` : '';
 
       if (fld.type === 'toggle') {
-        wrap.innerHTML = `<label class="check"><input type="checkbox" id="${id}" ${
-          value ? 'checked' : ''
-        }/> ${esc(fld.label)}</label>`;
-        wrap.querySelector('input').addEventListener('change', (e) => this.update(node, fld.id, e.target.checked));
-        host.append(wrap);
-        continue;
-      }
-
-      const label = `<label for="${id}">${esc(fld.label)}${
-        fld.hint ? `<span class="hint">${esc(fld.hint)}</span>` : ''
-      }</label>`;
-
-      if (fld.type === 'textarea' || fld.type === 'list') {
-        wrap.innerHTML = `${label}<textarea id="${id}" class="${fld.tall ? 'tall' : ''}" rows="${
-          fld.rows || 3
-        }" placeholder="${esc(fld.placeholder || '')}">${esc(Array.isArray(value) ? value.join('\n') : value)}</textarea>`;
-        const ta = wrap.querySelector('textarea');
-        ta.addEventListener('input', () => this.update(node, fld.id, ta.value, { soft: true }));
-        ta.addEventListener('change', () => {
-          this.graph.pushHistory();
-          this.update(node, fld.id, ta.value);
-        });
+        wrap.innerHTML = `<label class="check" for="${id}">
+          <input type="checkbox" id="${id}" data-field="${fld.id}" data-kind="toggle" ${value ? 'checked' : ''}/>
+          <span>${esc(fld.label)}</span>${hint}</label>`;
       } else if (fld.type === 'select') {
-        wrap.innerHTML = `${label}<select id="${id}">${(fld.options || [])
-          .map(([v, t]) => `<option value="${esc(v)}" ${String(v) === String(value) ? 'selected' : ''}>${esc(t)}</option>`)
-          .join('')}</select>`;
-        wrap.querySelector('select').addEventListener('change', (e) => this.update(node, fld.id, e.target.value));
+        wrap.innerHTML = `<label for="${id}">${esc(fld.label)}${hint}</label>
+          <select id="${id}" data-field="${fld.id}" data-kind="select">
+            ${(fld.options || [])
+              .map(
+                ([v, t]) =>
+                  `<option value="${esc(v)}" ${String(v) === String(value) ? 'selected' : ''}>${esc(t)}</option>`
+              )
+              .join('')}
+          </select>`;
       } else if (fld.type === 'number') {
-        wrap.innerHTML = `${label}<input type="number" id="${id}" value="${esc(value)}" ${
-          fld.min !== undefined ? `min="${fld.min}"` : ''
-        } ${fld.max !== undefined ? `max="${fld.max}"` : ''} step="${fld.step || 1}"/>`;
-        wrap.querySelector('input').addEventListener('change', (e) => this.update(node, fld.id, Number(e.target.value)));
+        wrap.innerHTML = `<label for="${id}">${esc(fld.label)}${hint}</label>
+          <input type="number" id="${id}" data-field="${fld.id}" data-kind="number"
+            value="${esc(value)}" ${fld.min !== undefined ? `min="${fld.min}"` : ''} ${
+          fld.max !== undefined ? `max="${fld.max}"` : ''
+        } step="${fld.step || 1}"/>`;
+      } else if (fld.type === 'textarea' || fld.type === 'list') {
+        const text = Array.isArray(value) ? value.join('\n') : value;
+        wrap.innerHTML = `<label for="${id}">${esc(fld.label)}${hint}</label>
+          <textarea id="${id}" data-field="${fld.id}" data-kind="text" class="${fld.tall ? 'tall' : ''}"
+            rows="${fld.rows || 3}" placeholder="${esc(fld.placeholder || '')}" spellcheck="false">${esc(
+          text
+        )}</textarea>`;
       } else {
-        wrap.innerHTML = `${label}<input type="text" id="${id}" value="${esc(value)}" placeholder="${esc(
-          fld.placeholder || ''
-        )}" spellcheck="false"/>`;
-        const input = wrap.querySelector('input');
-        input.addEventListener('input', () => this.update(node, fld.id, input.value, { soft: true }));
-        input.addEventListener('change', () => {
-          this.graph.pushHistory();
-          this.update(node, fld.id, input.value);
-        });
+        wrap.innerHTML = `<label for="${id}">${esc(fld.label)}${hint}</label>
+          <input type="text" id="${id}" data-field="${fld.id}" data-kind="text"
+            value="${esc(value)}" placeholder="${esc(fld.placeholder || '')}" spellcheck="false"/>`;
       }
-      host.append(wrap);
+      frag.append(wrap);
     }
+    host.append(frag);
   }
 
-  update(node, key, value, { soft = false } = {}) {
-    if (!soft) this.graph.pushHistory();
-    node.v[key] = value;
+  /** Typing: update state, patch only the cheap panels. No re-render. */
+  onInput(e) {
+    const el = e.target.closest('[data-field]');
+    if (!el) {
+      if (e.target.id === 'insp-name') {
+        const node = this.graph.node(this.currentId);
+        if (node) {
+          node.v.name = e.target.value;
+          this.graph.emit('rename');
+        }
+      }
+      return;
+    }
+    const node = this.graph.node(this.currentId);
+    if (!node) return;
+    node.v[el.dataset.field] = el.dataset.kind === 'number' ? Number(el.value) : el.value;
     if (node.result) node.status = 'stale';
     this.graph.emit('field');
-    this.scheduleRender();
+    this.patchStatus(node);
+    clearTimeout(this.timer);
+    this.timer = setTimeout(() => {
+      this.patchGates(this.graph.node(this.currentId));
+      this.patchRequest(this.graph.node(this.currentId));
+    }, 180);
   }
 
-  /* ── gates ──────────────────────────────────────────────────────────── */
+  onChange(e) {
+    const el = e.target.closest('[data-field]');
+    if (el) {
+      this.graph.pushHistory();
+      this.graph.emit('field-commit');
+      return;
+    }
+    if (e.target.id === 'insp-name') this.graph.pushHistory();
+  }
 
-  renderGates(gates, score) {
-    const host = this.root.querySelector('#gates');
+  /* ── gates / request / result panels ────────────────────────────────── */
+
+  patchStatus(node) {
+    if (!node) return;
+    const host = this.root.querySelector('#insp-status');
     if (!host) return;
-    const failing = gates.filter((x) => !x.skipped && !x.pass);
-    host.innerHTML =
-      `<div class="gate-card ${failing.length ? 'fail' : 'pass'}">
-        <header>
-          <span>${failing.length ? `${failing.length} gate${failing.length > 1 ? 's' : ''} failing` : 'All gates pass'}</span>
-          <span class="pill ${failing.length ? 'bad' : 'ok'}">${score.pass}/${score.total}</span>
-        </header>
-        <ul>${gates
+    const pills = [];
+    if (node.status === 'running') pills.push('<span class="pill warn">running…</span>');
+    if (node.status === 'failed') pills.push(`<span class="pill bad">failed</span>`);
+    if (node.status === 'blocked') pills.push('<span class="pill warn">blocked by gates</span>');
+    if (node.status === 'stale') pills.push('<span class="pill muted">edited since last run</span>');
+    if (node.result?.sim) pills.push('<span class="pill muted">simulated</span>');
+    if (node.result?.live) pills.push('<span class="pill ok">live A2E</span>');
+    if (!pills.length) pills.push('<span class="pill muted">idle</span>');
+    host.innerHTML = pills.join('');
+  }
+
+  patchGates(node) {
+    if (!node) return;
+    const host = this.root.querySelector('#gates');
+    const badge = this.root.querySelector('#gate-badge');
+    if (!host) return;
+    const gates = this.gatesFor(node);
+    const score = gateScore(gates);
+    const failing = gates.filter((g) => !g.skipped && !g.pass);
+
+    if (badge) {
+      badge.textContent = score.total ? `${score.pass}/${score.total}` : 'none';
+      badge.className = `sec-badge ${failing.length ? 'bad' : score.total ? 'ok' : ''}`;
+    }
+
+    if (!gates.length) {
+      host.innerHTML = `<p class="fineprint">No craft gates on this node — it is execution, not direction.</p>`;
+      return;
+    }
+
+    host.innerHTML = `
+      <div class="gate-summary ${failing.length ? 'bad' : 'ok'}">
+        <span class="g-ico">${failing.length ? '✕' : '✓'}</span>
+        <span>${
+          failing.length
+            ? `${failing.length} gate${failing.length > 1 ? 's' : ''} failing — this node will not run`
+            : 'Every gate passes'
+        }</span>
+      </div>
+      <ul class="gate-list">
+        ${gates
           .map(
-            (x) => `<li class="${x.skipped ? 'miss' : x.pass ? '' : 'miss'}">
-              <span class="ico">${x.skipped ? '–' : x.pass ? '✓' : '✕'}</span>
-              <span>${esc(x.label)}${x.detail ? `<br/><span style="color:var(--ink-3)">${esc(x.detail)}</span>` : ''}</span>
+            (g) => `<li class="${g.skipped ? 'skip' : g.pass ? 'pass' : 'fail'}">
+              <span class="g-ico">${g.skipped ? '–' : g.pass ? '✓' : '✕'}</span>
+              <div><b>${esc(g.label)}</b>${g.detail ? `<span>${esc(g.detail)}</span>` : ''}</div>
             </li>`
           )
-          .join('')}</ul>
-      </div>`;
+          .join('')}
+      </ul>`;
   }
 
-  /* ── request ────────────────────────────────────────────────────────── */
-
-  renderRequest(node, def) {
+  patchRequest(node) {
     const host = this.root.querySelector('#request');
-    if (!host || !def.buildRequest) return;
+    if (!host || !node) return;
+    const def = nodeDef(node.type);
+    if (!def.buildRequest) return;
     let req;
     try {
       req = def.buildRequest(node.v, this.graph.inputsFor(node.id));
     } catch (err) {
-      host.innerHTML = `<div class="code-block" style="color:#ffb3bf">${esc(err.message)}</div>`;
+      host.innerHTML = `<div class="code-block">${esc(err.message)}</div>`;
       return;
     }
-    const bodyText = JSON.stringify(req?.body ?? {}, null, 2);
     host.innerHTML = `
-      <div class="node-meta" style="margin-bottom:6px">
-        <span class="pill">${esc(req?.method || 'POST')}</span>
-        <span class="pill">${esc(req?.path || '—')}</span>
-        <span class="pill muted">${this.graph.doc.meta.mode === 'live' ? 'live' : 'simulated'}</span>
-      </div>
-      <div class="code-block"><button class="copy-btn copy" data-copy="req">copy body</button>${esc(bodyText)}</div>`;
-    host.querySelector('[data-copy="req"]')?.addEventListener('click', () =>
-      copy(`curl -X ${req.method || 'POST'} "https://api.a2e.ai${req.path}" \\\n  -H "Authorization: Bearer $A2E_API_TOKEN" \\\n  -H "Content-Type: application/json" \\\n  -d '${JSON.stringify(req.body, null, 2)}'`).then(() =>
-        this.onToast('Copied as a curl request')
-      )
-    );
+      <div class="req-line"><span class="pill">${esc(req?.method || 'POST')}</span>
+        <code>${esc(req?.path || '—')}</code>
+        <button class="copy-btn" data-act="copy-curl">curl</button></div>
+      <div class="code-block">${esc(JSON.stringify(req?.body ?? {}, null, 2))}</div>`;
+    const btn = host.querySelector('[data-act="copy-curl"]');
+    if (btn)
+      btn.addEventListener('click', () => {
+        const curl = `curl -X ${req.method || 'POST'} "https://api.a2e.ai${req.path}" \\\n  -H "Authorization: Bearer $A2E_API_TOKEN" \\\n  -H "Content-Type: application/json" \\\n  -d '${JSON.stringify(req.body, null, 2)}'`;
+        copy(curl).then(() => this.onToast('Copied as curl'));
+      });
   }
 
-  /* ── result ─────────────────────────────────────────────────────────── */
-
-  renderResult(node) {
+  patchResult(node) {
     const host = this.root.querySelector('#result');
+    if (!host || !node) return;
     const r = node.result;
-    if (!host || !r) return;
-    const meta = (r.meta || []).map((m) => esc(String(m))).join(' · ');
+    if (!r) {
+      host.innerHTML = `<p class="fineprint">Nothing yet. Run this node — or Run all from the top bar.</p>`;
+      return;
+    }
+    const meta = (r.meta || []).map((m) => esc(String(m))).filter(Boolean).join(' · ');
+    const open =
+      r.url && !r.sim ? `<a href="${esc(r.url)}" target="_blank" rel="noreferrer">open ↗</a>` : '';
 
     if (r.kind === 'video' && r.url) {
       host.innerHTML = `<div class="result-card">
-        <video src="${esc(r.url)}" controls preload="metadata"></video>
-        <div class="result-meta"><span>${meta || 'video'}</span>${
-          r.sim ? '<span class="pill muted">sim</span>' : `<a href="${esc(r.url)}" target="_blank" rel="noreferrer">open ↗</a>`
-        }</div></div>`;
-      return;
-    }
-    if (r.kind === 'image' && r.url) {
-      host.innerHTML = `<div class="result-card">
-        <img src="${esc(r.url)}" alt=""/>
-        <div class="result-meta"><span>${meta || 'image'}</span>${
-          r.sim ? '<span class="pill muted">sim</span>' : `<a href="${esc(r.url)}" target="_blank" rel="noreferrer">open ↗</a>`
-        }</div></div>`;
+        <video src="${esc(r.url)}" controls preload="metadata" playsinline></video>
+        <div class="result-meta"><span>${meta || 'video'}</span>${r.sim ? '<span class="pill muted">sim</span>' : open}</div>
+      </div>`;
       return;
     }
     if (r.kind === 'audio' && r.url) {
       host.innerHTML = `<div class="result-card">
         <audio src="${esc(r.url)}" controls preload="metadata"></audio>
-        <div class="result-meta"><span>${meta || 'audio'}</span>${
-          r.sim ? '<span class="pill muted">sim</span>' : `<a href="${esc(r.url)}" target="_blank" rel="noreferrer">open ↗</a>`
-        }</div></div>`;
+        <div class="result-meta"><span>${meta || 'audio'}</span>${r.sim ? '<span class="pill muted">sim</span>' : open}</div>
+      </div>`;
+      return;
+    }
+    if (r.kind === 'image' && r.url) {
+      host.innerHTML = `<div class="result-card">
+        <img src="${esc(r.url)}" alt=""/>
+        <div class="result-meta"><span>${meta || 'image'}</span>${r.sim ? '<span class="pill muted">sim</span>' : open}</div>
+      </div>`;
       return;
     }
     const text = typeof r.value === 'string' ? r.value : JSON.stringify(r.value ?? r, null, 2);
-    host.innerHTML = `<div class="code-block">${esc(truncate(text, 4000))}</div>`;
+    host.innerHTML = `<div class="code-block">${esc(truncate(text, 3000))}</div>`;
+  }
+
+  /* ── actions ────────────────────────────────────────────────────────── */
+
+  onClick(e) {
+    const sec = e.target.closest('.sec > summary');
+    const act = e.target.closest('[data-act]')?.dataset.act;
+    if (act) {
+      const node = this.graph.node(this.currentId);
+      if (!node) return;
+      if (act === 'run') this.onRun(node.id);
+      if (act === 'focus') this.onFocus(node.id);
+      if (act === 'menu') {
+        const r = e.target.getBoundingClientRect();
+        document.querySelector('.ctx-menu')?.remove();
+        const menu = document.createElement('div');
+        menu.className = 'ctx-menu';
+        menu.style.left = `${r.left - 150}px`;
+        menu.style.top = `${r.bottom + 4}px`;
+        menu.innerHTML = `
+          <button data-m="dup">Duplicate</button>
+          <button data-m="copy">Copy values</button>
+          <button data-m="del">Delete</button>`;
+        menu.addEventListener('click', (ev) => {
+          const m = ev.target.dataset.m;
+          if (!m) return;
+          if (m === 'dup') this.graph.duplicateNodes([node.id]);
+          if (m === 'copy') copy(JSON.stringify(node.v, null, 2)).then(() => this.onToast('Values copied'));
+          if (m === 'del') {
+            this.graph.removeNodes([node.id]);
+            this.currentId = null;
+            this.render();
+          }
+          menu.remove();
+        });
+        document.body.append(menu);
+        setTimeout(() => {
+          const close = (ev) => {
+            if (!menu.contains(ev.target)) {
+              menu.remove();
+              window.removeEventListener('pointerdown', close);
+            }
+          };
+          window.addEventListener('pointerdown', close);
+        }, 0);
+      }
+      return;
+    }
+    if (sec) {
+      const details = sec.parentElement;
+      // Let the native toggle settle, then remember it.
+      requestAnimationFrame(() => {
+        this.open[details.dataset.sec] = details.open;
+        try {
+          localStorage.setItem(SECTIONS_KEY, JSON.stringify(this.open));
+        } catch {
+          /* ignore */
+        }
+      });
+    }
   }
 }

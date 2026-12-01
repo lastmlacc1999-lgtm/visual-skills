@@ -91,15 +91,28 @@
           <div class="stage-hint" id="stage-hint">
             <strong>Start here</strong>
             <span>Drag a node from the library, or press <kbd>⌘K</kbd> and type a model name.</span>
-            <span>Pan: space-drag or right-drag · Zoom: wheel · Connect: drag from a port.</span>
+            <span>Pan: space-drag or right-drag · Zoom: ⌘/alt + wheel · Connect: drag from a port.</span>
           </div>
+
+          <div class="lost-banner" id="lost-banner" hidden>
+            <span>Nothing is in view.</span>
+            <button class="btn primary" id="btn-recover-2">Show the whole graph</button>
+          </div>
+
+          <div class="cursor-hint" aria-hidden="true"></div>
 
           <div class="stage-toolbar">
             <div class="tool-group">
               <button class="icon-btn" id="btn-zoom-out" title="Zoom out">−</button>
               <button class="zoom-level" id="zoom-level" title="Reset zoom to 100%">100%</button>
               <button class="icon-btn" id="btn-zoom-in" title="Zoom in">+</button>
-              <button class="icon-btn" id="btn-fit" title="Fit graph to view">⤢</button>
+              <button class="icon-btn" id="btn-fit" title="Fit graph to view (F)">⤢</button>
+              <button class="icon-btn recover" id="btn-recover" title="Nothing on screen? Bring the whole graph back into view">
+                ⟲ <span>show all</span>
+              </button>
+            </div>
+            <div class="tool-group node-count" id="node-count" title="Nodes on the canvas">
+              <b id="count-visible">0</b> / <b id="count-total">0</b> in view
             </div>
             <div class="tool-group">
               <button class="icon-btn" id="btn-snap" title="Snap to grid" aria-pressed="true">⌗</button>

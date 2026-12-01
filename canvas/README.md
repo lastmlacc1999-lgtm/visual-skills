@@ -122,11 +122,28 @@ The plan resolves the graph **statically**: a Prompt lab wired into a Kling node
 its compiled prompt to the exported request even if nothing has been run yet. That makes the
 export reviewable in a PR before anyone spends credits.
 
+## Finding your nodes
+
+The canvas opens framed on the start of the chain at 90%, not zoomed out to fit
+everything. If you ever lose the graph:
+
+- the toolbar shows **how many nodes are in view** (`4 / 5 in view`) — red when none are
+- a red banner appears at the top with **Show the whole graph**
+- **⟲ show all** in the toolbar, or press **`F`**, always recovers
+- ⌘/alt + wheel zooms at the cursor; plain wheel pans
+
+## The inspector
+
+Folded by default into sections — Parameters, Gates, A2E request, Result — and each one
+remembers whether you left it open. Typing never rebuilds the panel: the field you are in
+keeps its focus and caret while the gates and the compiled request update beside it.
+
 ## Keyboard
 
 | | |
 |---|---|
 | `⌘K` | quick-add nodes |
+| `F` | fit the whole graph in view |
 | `⌘↵` | run all |
 | `⌘S` | export workflow |
 | `Space` + drag | pan |
@@ -156,10 +173,19 @@ canvas/
     plan.js          JSON plan, curl chain, markdown brief
     templates.js     five starter graphs
 tests/
+  run.sh             all three suites
   harness.mjs        boots the app in jsdom; 23 checks incl. every template
+  geometry.mjs       11 camera/geometry checks — proves nodes land on screen
+  inspector.mjs      7 anti-irritation checks — focus survives typing
 ```
 
-Run the checks with `node tests/harness.mjs` (needs `jsdom` on the module path).
+Run every suite with `./tests/run.sh` (installs `jsdom` on first run):
+
+- `tests/harness.mjs` — 23 checks: boot, templates, gates, cycles, A2E responses
+- `tests/geometry.mjs` — 11 checks: the camera actually puts nodes on screen, at every
+  zoom, pan, fit and centerOn
+- `tests/inspector.mjs` — 7 checks: typing keeps focus and the same input element, gates
+  update live, sections stay folded
 
 ## Attribution
 

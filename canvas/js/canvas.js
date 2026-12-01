@@ -26,6 +26,7 @@ export class CanvasView {
     this.onOpen = onOpen || (() => {});
 
     this.els = new Map();
+    this.cam = { x: 0, y: 0, z: 1 };
     this.zoom = 1;
     this.panning = false;
     this.snap = true;
@@ -35,6 +36,7 @@ export class CanvasView {
 
     this.bind();
     this.render();
+    this.applyCamera();
   }
 
   /* ── rendering ──────────────────────────────────────────────────────── */
@@ -243,6 +245,133 @@ export class CanvasView {
     el.dataset.height = String(HEAD_H + h);
   }
 
+  /* ── camera ─────────────────────────────────────────────────────────── */
+
+  /**
+   * The view is a camera, not a scroll container: world → screen is
+   * (wx - cam.x) * z. One transform does the work, so zoom and pan can
+   * never disagree about where a node is.
+   */
+  applyCamera() {
+    const { x, y, z } = this.cam;
+    this.zoom = z;
+    this.world.style.transform = `translate(${-x * z}px, ${-y * z}px) scale(${z})`;
+    this.viewport.dispatchEvent(new CustomEvent('zoom', { detail: z }));
+  }
+
+  screenToWorld(clientX, clientY) {
+    const r = this.viewport.getBoundingClientRect();
+    const { x, y, z } = this.cam;
+    return { x: (clientX - r.left) / z + x, y: (clientY - r.top) / z + y };
+  }
+
+  viewCenterWorld() {
+    const r = this.viewport.getBoundingClientRect();
+    return this.screenToWorld(r.left + r.width / 2, r.top + r.height / 2);
+  }
+
+  /** Zoom keeping the world point under (clientX, clientY) fixed. */
+  zoomAt(z2, clientX, clientY) {
+    const r = this.viewport.getBoundingClientRect();
+    const sx = clientX - r.left;
+    const sy = clientY - r.top;
+    const before = this.screenToWorld(clientX, clientY);
+    this.cam.z = clamp(z2, 0.2, 2);
+    this.cam.x = before.x - sx / this.cam.z;
+    this.cam.y = before.y - sy / this.cam.z;
+    this.applyCamera();
+  }
+
+  zoomBy(f) {
+    const r = this.viewport.getBoundingClientRect();
+    this.zoomAt(this.cam.z * f, r.left + r.width / 2, r.top + r.height / 2);
+  }
+
+  /** Bring a rectangle of world space into view, centred, at a legible zoom. */
+  frameRect(rect, { maxZoom = 1, pad = 72, minZoom = 0.2 } = {}) {
+    const r = this.viewport.getBoundingClientRect();
+    const vw = r.width || 960;
+    const vh = r.height || 640;
+    const w = Math.max(rect.w, 260);
+    const h = Math.max(rect.h, 160);
+    const z = clamp(Math.min((vw - pad * 2) / w, (vh - pad * 2) / h, maxZoom), minZoom, 2);
+    this.cam.z = z;
+    this.cam.x = rect.x + w / 2 - vw / 2 / z;
+    this.cam.y = rect.y + h / 2 - vh / 2 / z;
+    this.applyCamera();
+  }
+
+  /**
+   * Open on something readable: frame the first nodes of the chain at a legible
+   * zoom rather than shrinking the whole graph to fit. Panning right is a much
+   * better first impression than a field of tiny cards.
+   */
+  focusStart(zoom = 0.9) {
+    if (!this.graph.nodes.length) return this.fit();
+    const ordered = this.graph.topoOrder();
+    const first = ordered[0];
+    const xs = this.graph.nodes.map((n) => n.x);
+    const minX = Math.min(...xs);
+    // everything within a screen-ish band of the chain start
+    const band = ordered.filter((n) => n.x <= minX + 900 * zoom);
+    const ys = band.map((n) => n.y);
+    const maxY = Math.max(...band.map((n) => n.y + (Number(this.els.get(n.id)?.dataset.height) || 220)));
+    const w = Math.max(...band.map((n) => n.x + NODE_W)) - minX;
+    const h = maxY - Math.min(...ys);
+    const r = this.viewport.getBoundingClientRect();
+    this.cam.z = clamp(zoom, 0.2, 2);
+    this.cam.x = minX - 48 / this.cam.z + Math.max(0, 0);
+    // centre the band horizontally if it is narrower than the viewport
+    const bandW = w * this.cam.z;
+    if (bandW < r.width - 120) this.cam.x = minX - (r.width / this.cam.z - w) / 2;
+    this.cam.y = Math.min(...ys) - 60 / this.cam.z;
+    this.applyCamera();
+    void first;
+    void h;
+  }
+
+  fit() {
+    if (!this.graph.nodes.length) {
+      this.cam = { x: 0, y: 0, z: 1 };
+      this.applyCamera();
+      return;
+    }
+    this.frameRect(this.graph.bounds(), { maxZoom: 1 });
+  }
+
+  /** After any pan/zoom/drag, is anything actually on screen? */
+  visibleNodes() {
+    const r = this.viewport.getBoundingClientRect();
+    const { x, y, z } = this.cam;
+    let count = 0;
+    for (const n of this.graph.nodes) {
+      const sx = (n.x - x) * z;
+      const sy = (n.y - y) * z;
+      const el = this.els.get(n.id);
+      const h = Number(el?.dataset.height || 200);
+      if (sx + NODE_W * z > 0 && sx < r.width && sy + h * z > 0 && sy < r.height) count++;
+    }
+    return count;
+  }
+
+  setZoom(z) {
+    const r = this.viewport.getBoundingClientRect();
+    this.zoomAt(z, r.left + r.width / 2, r.top + r.height / 2);
+  }
+
+  /** Frame one node with breathing room, at a zoom you can actually read. */
+  centerOn(nodeId) {
+    const n = this.graph.node(nodeId);
+    if (!n) return;
+    const el = this.els.get(nodeId);
+    const h = Number(el?.dataset.height || 220);
+    const pad = 60;
+    this.frameRect(
+      { x: n.x - pad, y: n.y - pad, w: NODE_W + pad * 2, h: h + pad * 2 },
+      { maxZoom: 1, pad: 40 }
+    );
+  }
+
   /* ── wires ──────────────────────────────────────────────────────────── */
 
   portPos(nodeId, portId, dir) {
@@ -315,6 +444,7 @@ export class CanvasView {
 
     window.addEventListener('keydown', (e) => {
       if (e.code === 'Space' && !isTyping(e.target)) {
+        e.preventDefault();
         this.spacePan = true;
         this.viewport.classList.add('panning');
       }
@@ -322,7 +452,7 @@ export class CanvasView {
     window.addEventListener('keyup', (e) => {
       if (e.code === 'Space') {
         this.spacePan = false;
-        this.viewport.classList.remove('panning');
+        if (!this.panning) this.viewport.classList.remove('panning');
       }
     });
     // drop from library
@@ -333,10 +463,30 @@ export class CanvasView {
       const type = e.dataTransfer?.getData('application/x-a2e-node');
       if (!type) return;
       e.preventDefault();
-      const rect = this.viewport.getBoundingClientRect();
-      const x = (e.clientX - rect.left + this.viewport.scrollLeft) / this.zoom - NODE_W / 2;
-      const y = (e.clientY - rect.top + this.viewport.scrollTop) / this.zoom - 30;
-      this.emitAdd(type, x, y);
+      const p = this.screenToWorld(e.clientX, e.clientY);
+      this.emitAdd(type, p.x - NODE_W / 2, p.y - 24);
+    });
+
+    // Pan with the wheel; zoom with ctrl/cmd/alt + wheel at the cursor.
+    this.viewport.addEventListener('wheel', (e) => {
+      const raw = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
+      if (e.ctrlKey || e.metaKey || e.altKey) {
+        e.preventDefault();
+        this.zoomAt(this.cam.z * (raw < 0 ? 1.1 : 0.9), e.clientX, e.clientY);
+        return;
+      }
+      e.preventDefault();
+      const k = (e.shiftKey ? 1 : 1) / this.cam.z;
+      this.cam.x += (e.shiftKey ? raw : 0) * k;
+      this.cam.y += (e.shiftKey ? 0 : raw) * k;
+      this.applyCamera();
+    }, { passive: false });
+
+    this.viewport.addEventListener('pointermove', (e) => {
+      const hint = this.viewport.querySelector('.cursor-hint');
+      if (this.drag || this.connect) return;
+      this.cursorWorld = this.screenToWorld(e.clientX, e.clientY);
+      if (hint) this.drawCursorHint();
     });
   }
 
@@ -352,20 +502,15 @@ export class CanvasView {
 
     if (isPan) {
       this.panning = true;
-      this.panStart = { x: e.clientX, y: e.clientY, sl: this.viewport.scrollLeft, st: this.viewport.scrollTop };
+      this.panStart = { x: e.clientX, y: e.clientY, camX: this.cam.x, camY: this.cam.y };
       this.viewport.classList.add('panning');
       return;
     }
     if (e.button !== 0) return;
 
     // marquee
-    const rect = this.viewport.getBoundingClientRect();
-    this.marquee = {
-      x0: e.clientX - rect.left + this.viewport.scrollLeft,
-      y0: e.clientY - rect.top + this.viewport.scrollTop,
-      rect,
-      additive: e.shiftKey,
-    };
+    const world = this.screenToWorld(e.clientX, e.clientY);
+    this.marquee = { x0: world.x, y0: world.y, additive: e.shiftKey };
     if (!e.shiftKey) {
       this.graph.selection.clear();
       this.emitSelection();
@@ -412,9 +557,9 @@ export class CanvasView {
       return;
     }
 
-    const rect = this.viewport.getBoundingClientRect();
-    const startX = (e.clientX - rect.left + this.viewport.scrollLeft) / this.zoom;
-    const startY = (e.clientY - rect.top + this.viewport.scrollTop) / this.zoom;
+    const start = this.screenToWorld(e.clientX, e.clientY);
+    const startX = start.x;
+    const startY = start.y;
     this.drag = {
       startX,
       startY,
@@ -429,8 +574,9 @@ export class CanvasView {
 
   onPointerMove(e) {
     if (this.panning && this.panStart) {
-      this.viewport.scrollLeft = this.panStart.sl - (e.clientX - this.panStart.x);
-      this.viewport.scrollTop = this.panStart.st - (e.clientY - this.panStart.y);
+      this.cam.x = this.panStart.camX - (e.clientX - this.panStart.x) / this.cam.z;
+      this.cam.y = this.panStart.camY - (e.clientY - this.panStart.y) / this.cam.z;
+      this.applyCamera();
       return;
     }
 
@@ -450,19 +596,14 @@ export class CanvasView {
     }
 
     if (this.connect) {
-      const rect = this.viewport.getBoundingClientRect();
-      const p = {
-        x: (e.clientX - rect.left + this.viewport.scrollLeft) / this.zoom,
-        y: (e.clientY - rect.top + this.viewport.scrollTop) / this.zoom,
-      };
-      this.drawWires({ a: this.connect.a, b: p });
+      this.drawWires({ a: this.connect.a, b: this.screenToWorld(e.clientX, e.clientY) });
       return;
     }
 
     if (this.drag) {
-      const rect = this.viewport.getBoundingClientRect();
-      const x = (e.clientX - rect.left + this.viewport.scrollLeft) / this.zoom;
-      const y = (e.clientY - rect.top + this.viewport.scrollTop) / this.zoom;
+      const p = this.screenToWorld(e.clientX, e.clientY);
+      const x = p.x;
+      const y = p.y;
       const dx = x - this.drag.startX;
       const dy = y - this.drag.startY;
       if (!this.drag.moved && Math.abs(dx) + Math.abs(dy) > 3) {
@@ -491,17 +632,16 @@ export class CanvasView {
   }
 
   normalizedMarquee(e) {
-    const rect = this.viewport.getBoundingClientRect();
-    const x = e.clientX - rect.left + this.viewport.scrollLeft;
-    const y = e.clientY - rect.top + this.viewport.scrollTop;
+    const p = this.screenToWorld(e.clientX, e.clientY);
     return {
-      x1: Math.min(this.marquee.x0, x),
-      y1: Math.min(this.marquee.y0, y),
-      x2: Math.max(this.marquee.x0, x),
-      y2: Math.max(this.marquee.y0, y),
+      x1: Math.min(this.marquee.x0, p.x),
+      y1: Math.min(this.marquee.y0, p.y),
+      x2: Math.max(this.marquee.x0, p.x),
+      y2: Math.max(this.marquee.y0, p.y),
     };
   }
 
+  /** The marquee lives in world space, so it scales with the camera. */
   positionMarquee(e) {
     const r = this.normalizedMarquee(e);
     Object.assign(this.marqueeEl.style, {
@@ -556,70 +696,19 @@ export class CanvasView {
     });
   }
 
-  onWheel(e) {
-    if (!e.ctrlKey && !e.metaKey && !e.altKey) {
-      // plain wheel scrolls the viewport naturally
-      return;
-    }
-    e.preventDefault();
-    const rect = this.viewport.getBoundingClientRect();
-    const mx = e.clientX - rect.left + this.viewport.scrollLeft;
-    const my = e.clientY - rect.top + this.viewport.scrollTop;
-    const factor = e.deltaY < 0 ? 1.08 : 0.92;
-    this.setZoom(clamp(this.zoom * factor, 0.35, 1.8), mx, my);
-  }
-
-  setZoom(z, anchorX, anchorY) {
-    const old = this.zoom;
-    this.zoom = z;
-    if (anchorX !== undefined) {
-      const ratio = z / old;
-      this.viewport.scrollLeft = anchorX * ratio - (anchorX - this.viewport.scrollLeft);
-      this.viewport.scrollTop = anchorY * ratio - (anchorY - this.viewport.scrollTop);
-    }
-    this.world.style.transform = `scale(${z})`;
-    this.world.style.width = `${WORLD_W * z}px`;
-    this.world.style.height = `${WORLD_H * z}px`;
-    this.world.style.transformOrigin = '0 0';
-    this.viewport.dispatchEvent(new CustomEvent('zoom', { detail: z }));
-  }
-
-  zoomBy(f) {
-    this.setZoom(clamp(this.zoom * f, 0.35, 1.8), this.viewport.scrollLeft + this.viewport.clientWidth / 2, this.viewport.scrollTop + this.viewport.clientHeight / 2);
-  }
-
-  fit() {
-    const b = this.graph.bounds();
-    const pad = 64;
-    const vw = this.viewport.clientWidth || 900;
-    const vh = this.viewport.clientHeight || 620;
-    const zx = (vw - pad * 2) / Math.max(b.w, 320);
-    const zy = (vh - pad * 2) / Math.max(b.h, 240);
-    // Prefer legible: never fit below 70% unless the graph is genuinely huge.
-    const raw = Math.min(zx, zy);
-    const z = clamp(raw > 1.15 ? 1.15 : Math.max(raw, 0.7), 0.4, 1.15);
-    this.zoom = z;
-    this.world.style.transform = `scale(${z})`;
-    this.world.style.width = `${WORLD_W * z}px`;
-    this.world.style.height = `${WORLD_H * z}px`;
-    this.viewport.scrollLeft = Math.max(0, b.x * z - pad);
-    this.viewport.scrollTop = Math.max(0, b.y * z - pad);
-    this.viewport.dispatchEvent(new CustomEvent('zoom', { detail: z }));
-  }
-
-  centerOn(nodeId) {
-    const n = this.graph.node(nodeId);
-    if (!n) return;
-    this.viewport.scrollLeft = Math.max(0, n.x * this.zoom - this.viewport.clientWidth / 2 + 130);
-    this.viewport.scrollTop = Math.max(0, n.y * this.zoom - this.viewport.clientHeight / 2 + 100);
-  }
-
   emitSelection() {
     this.onSelect(this.graph.selection.size === 1 ? [...this.graph.selection][0] : null);
   }
 
   emitRun(id) {
     this.onRun?.(id);
+  }
+
+  drawCursorHint() {
+    const hint = this.viewport.querySelector('.cursor-hint');
+    const p = this.cursorWorld;
+    if (!hint || !p) return;
+    hint.textContent = `${Math.round(p.x)} , ${Math.round(p.y)}`;
   }
 
   updateHint() {

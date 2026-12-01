@@ -120,6 +120,7 @@ async function runAll() {
   await runner.runAll(mode);
   $('#btn-run').disabled = false;
   updateStats();
+  if (graph.nodes.length && view.visibleNodes() === 0) view.fit();
 }
 
 async function runNode(id) {
@@ -189,6 +190,7 @@ function updateStats() {
   $('#stat-mode').classList.toggle('live', mode === 'live');
   $('#stage-hint')?.classList.toggle('hidden', total > 0);
   void total;
+  updateVisibleCount();
 }
 
 /* ── persistence ───────────────────────────────────────────────────────── */
@@ -236,7 +238,7 @@ function renderTemplates() {
         graph.doc.meta.name = tpl.doc.meta.name;
         $('#project-name').value = tpl.doc.meta.name;
         dlg('dlg-templates').close();
-        view.fit();
+        view.focusStart();
         toast(`Loaded “${tpl.name}”`);
       })
     );
@@ -331,11 +333,35 @@ $('#mode-live').addEventListener('change', async (e) => {
 });
 
 $('#btn-run').addEventListener('click', runAll);
-$('#btn-fit').addEventListener('click', () => view.fit());
+$('#btn-fit').addEventListener('click', () => {
+  view.fit();
+  toastAfterFit();
+});
+$('#btn-recover').addEventListener('click', () => {
+  view.fit();
+  toastAfterFit();
+});
+$('#btn-recover-2').addEventListener('click', () => {
+  view.fit();
+  toastAfterFit();
+});
+// pressing F frames the graph, the way every editor does
+window.addEventListener('keydown', (e) => {
+  if (e.key.toLowerCase() === 'f' && !e.metaKey && !e.ctrlKey && !/INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) {
+    if (e.target.isContentEditable) return;
+    view.fit();
+    toastAfterFit();
+  }
+});
+
+function toastAfterFit() {
+  const visible = view.visibleNodes();
+  if (!visible && graph.nodes.length) toast('Still nothing in view — press ⌘K to add a node', 'error');
+  else if (visible) toast(`${visible} node${visible > 1 ? 's' : ''} in view`);
+}
 $('#btn-zoom-in').addEventListener('click', () => view.zoomBy(1.15));
 $('#btn-zoom-out').addEventListener('click', () => view.zoomBy(0.87));
 $('#zoom-level').addEventListener('click', () => {
-  view.zoom = 1;
   view.setZoom(1);
   updateZoomLabel(1);
 });
@@ -353,7 +379,22 @@ $('#btn-redo').addEventListener('click', () => {
   view.render();
   inspector.render();
 });
-$('#viewport').addEventListener('zoom', (e) => updateZoomLabel(e.detail));
+$('#viewport').addEventListener('zoom', (e) => {
+  updateZoomLabel(e.detail);
+  updateVisibleCount();
+});
+
+function updateVisibleCount() {
+  const total = graph.nodes.length;
+  const visible = view.visibleNodes();
+  const v = $('#count-visible');
+  const t = $('#count-total');
+  if (v) v.textContent = visible;
+  if (t) t.textContent = total;
+  $('#node-count')?.classList.toggle('empty', total > 0 && visible === 0);
+  const banner = $('#lost-banner');
+  if (banner) banner.hidden = !(total > 0 && visible === 0);
+}
 
 function updateZoomLabel(z) {
   $('#zoom-level').textContent = `${Math.round(z * 100)}%`;
@@ -444,7 +485,7 @@ $('#btn-import').addEventListener('click', () => {
     try {
       graph.load(doc);
       $('#project-name').value = graph.doc.meta.name;
-      view.fit();
+      view.focusStart();
       toast(`Imported ${graph.nodes.length} nodes`);
     } catch (err) {
       toast(err.message, 'error');
@@ -600,7 +641,7 @@ async function boot() {
     graph.load(templateDoc(TEMPLATES[0]), { silent: true });
     $('#project-name').value = graph.doc.meta.name;
     view.render();
-    view.fit();
+    view.focusStart();
   }
   updateStats();
 
