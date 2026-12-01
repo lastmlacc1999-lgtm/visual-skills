@@ -156,8 +156,18 @@ function serveStatic(req, res, pathname) {
 }
 
 const server = http.createServer(async (req, res) => {
-  const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
-  const pathname = url.pathname;
+  // Split the raw request target ourselves: `new URL('/', base)` resolves to
+  // the protocol-relative "//" and throws. The proxy path needs the query
+  // string, everything else only needs the pathname.
+  const target = req.url || '/';
+  const qIndex = target.indexOf('?');
+  const pathname = qIndex === -1 ? target : target.slice(0, qIndex);
+  const search = qIndex === -1 ? '' : target.slice(qIndex);
+
+  if (!pathname.startsWith('/')) {
+    sendJson(res, 400, { message: 'Bad request path' });
+    return;
+  }
 
   if (pathname === '/api/health') {
     sendJson(res, 200, { ok: true, live: Boolean(TOKEN_ENV), upstream: API_ORIGIN });
@@ -165,12 +175,12 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (pathname.startsWith('/api/a2e/')) {
-    const target = '/' + pathname.slice('/api/a2e/'.length) + (url.search || '');
-    if (!isAllowedApiPath(target)) {
-      sendJson(res, 400, { code: 400, message: `Path not allowed: ${target}` });
+    const targetPath = '/' + pathname.slice('/api/a2e/'.length) + search;
+    if (!isAllowedApiPath(targetPath)) {
+      sendJson(res, 400, { code: 400, message: `Path not allowed: ${targetPath}` });
       return;
     }
-    await proxy(req, res, target);
+    await proxy(req, res, targetPath);
     return;
   }
 
@@ -179,6 +189,22 @@ const server = http.createServer(async (req, res) => {
     return;
   }
   serveStatic(req, res, pathname);
+});
+
+// A thrown handler must not kill a long-running canvas.
+process.on('uncaughtException', (err) => {
+  console.error('[a2e canvas] uncaught:', err && err.message);
+});
+process.on('unhandledRejection', (err) => {
+  console.error('[a2e canvas] unhandled rejection:', err && err.message);
+});
+
+server.on('clientError', (err, socket) => {
+  try {
+    socket.end('HTTP/1.1 400 Bad Request\r\n\r\n');
+  } catch {
+    /* ignore */
+  }
 });
 
 server.listen(PORT, HOST, () => {
